@@ -3,19 +3,22 @@ from uuid import UUID
 
 from taskiq import Context, TaskiqDepends
 
-from app.agents.agent_factory import create_document_extraction_agent
+from app.factories.agent_factory import create_document_extraction_agent
 from app.core.db.database import AsyncSessionLocal
 from app.models.document import DocumentStatus
 from app.observability.logging import logger
 from app.repositories.document_chunk_repository import DocumentChunkRepository
 from app.repositories.document_extraction_repository import DocumentExtractionRepository
+from app.repositories.document_knowledge_graph_repository import DocumentKnowledgeGraphRepository
 from app.repositories.document_repository import DocumentRepository
 from app.repositories.document_summary_repository import DocumentSummaryRepository
 from app.services.document_comparison_orchestration_service import DocumentComparisonOrchestrationService
 from app.services.document_extraction_service import DocumentExtractionService
+from app.services.document_knowledge_graph_orchestration_service import DocumentKnowledgeGraphOrchestrationService
 from app.services.document_summary_service import DocumentSummaryService
 from app.workers.broker import broker
 from app.workers.document_comparison_task import coordinate_document_comparisons
+from app.workers.knowledge_graph_task import coordinate_document_knowledge_graph
 from app.workers.retry import should_fail_prerequisite
 
 document_extraction_agent = create_document_extraction_agent()
@@ -156,6 +159,29 @@ async def _extract_document(
                     ),
                 )
 
+                graph_service = DocumentKnowledgeGraphOrchestrationService(
+                    summary_service=DocumentSummaryService(
+                        document_repository=document_repository,
+                        document_summary_repository=summary_repository,
+                    ),
+                    extraction_service=DocumentExtractionService(
+                        document_repository=document_repository,
+                        document_extraction_repository=extraction_repository,
+                    ),
+                    summary_repository=summary_repository,
+                    extraction_repository=extraction_repository,
+                    document_knowledge_graph_repository=DocumentKnowledgeGraphRepository(session),
+                    document_repository=document_repository,
+                )
+
+                await graph_service.fail_waiting_generation(
+                    document_id=document_id,
+                    error_message=(
+                        "Required structured extraction generation failed: "
+                        f"{error_message}"
+                    ),
+                )
+
                 await session.commit()
 
             return
@@ -219,28 +245,46 @@ async def _extract_document(
 
         if updated and should_fail_prerequisite(exc, context):
             async with AsyncSessionLocal() as session:
+
                 document_repository = DocumentRepository(session)
 
+                document_extraction_repository = DocumentExtractionRepository(session)
+                document_summary_repository = DocumentSummaryRepository(session)
+                extraction_service = DocumentExtractionService(
+                    document_repository=document_repository,
+                    document_extraction_repository=document_extraction_repository,
+                )
+                summary_service = DocumentSummaryService(
+                    document_repository=document_repository,
+                    document_summary_repository=document_summary_repository,
+                )
                 comparison_service = DocumentComparisonOrchestrationService(
                     db=session,
-                    summary_service=DocumentSummaryService(
-                        document_repository=document_repository,
-                        document_summary_repository=DocumentSummaryRepository(session),
-                    ),
-                    extraction_service=DocumentExtractionService(
-                        document_repository=document_repository,
-                        document_extraction_repository=DocumentExtractionRepository(session),
-                    ),
+                    summary_service=summary_service,
+                    extraction_service=extraction_service,
                 )
 
+                error_message = ("Required structured extraction generation failed: " \
+                                 f"{str(exc)[:3500]}")
                 failed_count = (
                     await comparison_service.fail_waiting_comparisons_for_document(
                         document_id=document_id,
-                        error_message=(
-                            "Required structured extraction generation failed: "
-                            f"{str(exc)[:3500]}"
-                        ),
+                        error_message=error_message,
                     )
+                )
+
+                graph_service = DocumentKnowledgeGraphOrchestrationService(
+                    summary_service=summary_service,
+                    extraction_service=extraction_service,
+                    summary_repository=document_summary_repository,
+                    extraction_repository=document_extraction_repository,
+                    document_knowledge_graph_repository=DocumentKnowledgeGraphRepository(session),
+                    document_repository=document_repository,
+                )
+
+                await graph_service.fail_waiting_generation(
+                    document_id=document_id,
+                    error_message=error_message,
                 )
 
                 await session.commit()
@@ -250,6 +294,11 @@ async def _extract_document(
                     "[document_id=%s, failed_count=%s]",
                     document_id,
                     failed_count,
+                )
+                logger.info(
+                    "Marked graph generation as FAILED due to structured extraction failure. "
+                    "[document_id=%s]",
+                    document_id,
                 )
 
         # Re-raise so Taskiq retry middleware can handle the failure.
@@ -279,9 +328,47 @@ async def _extract_document(
             )
             return
 
-    await coordinate_document_comparisons.kiq(
-        document_id_str=str(document_id),
+    dispatch_results = await asyncio.gather(
+        coordinate_document_comparisons.kiq(
+            document_id_str=str(document_id),
+        ),
+        coordinate_document_knowledge_graph.kiq(
+            document_id_str=str(document_id),
+        ),
+        return_exceptions=True,
     )
+
+    for coordinator_name, result in zip(
+            ("document_comparisons", "knowledge_graph"),
+            dispatch_results,
+    ):
+        if isinstance(result, Exception):
+            logger.error(
+                "Coordinator dispatch failed",
+                extra={
+                    "event": "knowledgeforge.coordinator.dispatch_failed",
+                    "document_id": str(document_id),
+                    "generation_id": str(generation_id),
+                    "coordinator": coordinator_name,
+                    "exception_type": type(result).__name__,
+                    "error": str(result),
+                },
+                exc_info=(
+                    type(result),
+                    result,
+                    result.__traceback__,
+                ),
+            )
+        else:
+            logger.info(
+                "Coordinator dispatched successfully",
+                extra={
+                    "event": "knowledgeforge.coordinator.dispatch_succeeded",
+                    "document_id": str(document_id),
+                    "generation_id": str(generation_id),
+                    "coordinator": coordinator_name,
+                },
+            )
 
     logger.info(
         "Document extraction completed | document_id=%s | generation_id=%s",

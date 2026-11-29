@@ -7,8 +7,8 @@ from app.workers.retry import RETRYABLE_EXCEPTIONS
 
 def build_redis_url() -> str:
     password = (
-        f":{settings.redis_password}@"
-        if settings.redis_password
+        f":{settings.redis_password.get_secret_value()}@"
+        if settings.redis_password.get_secret_value()
         else ""
     )
 

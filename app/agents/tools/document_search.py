@@ -2,10 +2,10 @@ from uuid import UUID
 
 from langchain_core.tools import tool
 
-from app.schemas.retrieved_document import RetrievedDocument
+from app.schemas.retrieved_document import RetrievedDocument, CitedDocument
 from app.services.query_expander import QueryExpander
 from app.services.search_service import SearchService
-from app.services.retrieval_collector import RetrievalCollector
+from app.agents.collectors.retrieval_collector import RetrievalCollector
 from app.services.conversation_context import ConversationContext
 from app.services.query_contextualizer import QueryContextualizer
 
@@ -21,7 +21,7 @@ def create_search_documents_tool(
         knowledge_base_ids: list[UUID] | None = None,
 ):
     @tool
-    async def search_documents(query: str) -> list[RetrievedDocument]:
+    async def search_documents(query: str) -> list[CitedDocument]:
         """Search the user´s stored documents for information relevant
          to query.
 
@@ -72,6 +72,16 @@ def create_search_documents_tool(
         if collector is not None:
             collector.add(retrieved_documents)
 
-        return retrieved_documents
+        return [
+            CitedDocument(
+                citation_id=(
+                    collector.get_citation_id(document.chunk_id)
+                    if collector is not None
+                    else ""
+                ),
+                document=document,
+            )
+            for document in retrieved_documents
+        ]
 
     return search_documents

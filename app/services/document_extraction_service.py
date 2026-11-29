@@ -25,10 +25,6 @@ class DocumentExtractionService:
             user_id: UUID,
             regenerate: bool = False,
     ) -> tuple[DocumentExtraction, bool]:
-
-        should_schedule = True
-
-        # Verify document ownership.
         document = await self.document_repository.find_document_by_id(
             document_id=document_id,
             user_id=user_id,
@@ -39,37 +35,46 @@ class DocumentExtractionService:
                 f"Document with id {document_id} was not found."
             )
 
-        # Check whether an extraction already exists.
-        extraction = (
-            await self.document_extraction_repository.find_by_document_id(
-                document_id=document_id,
-            )
+        extraction = await self.document_extraction_repository.find_by_document_id(
+            document_id=document_id,
         )
 
-        generation_id = uuid4()
+        requested_generation_id = uuid4()
 
-        # Create a new extraction.
         if extraction is None:
             extraction = await self.document_extraction_repository.create(
                 document_id=document_id,
-                generation_id=generation_id,
+                generation_id=requested_generation_id,
             )
 
+            should_schedule = (
+                    extraction.generation_id == requested_generation_id
+            )
             return extraction, should_schedule
 
-        # Request a new extraction generation.
-        if regenerate or extraction.status == ExtractionStatus.FAILED:
+        should_regenerate = (
+                extraction.status == ExtractionStatus.FAILED
+                or (
+                        regenerate
+                        and extraction.status not in {
+                            ExtractionStatus.PENDING,
+                            ExtractionStatus.PROCESSING,
+                        }
+                )
+        )
+
+        if should_regenerate:
             extraction = await self.document_extraction_repository.set_pending(
                 document_extraction=extraction,
-                generation_id=generation_id,
+                generation_id=requested_generation_id,
             )
 
+            should_schedule = (
+                    extraction.generation_id == requested_generation_id
+            )
             return extraction, should_schedule
 
-        # Existing extraction: no background task required.
-        should_schedule = False
-
-        return extraction, should_schedule
+        return extraction, False
 
     async def get_extraction(
             self,

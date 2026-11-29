@@ -24,7 +24,20 @@ services:
     volumes:
       - redis_data:/data
 
+  neo4j:
+    image: neo4j:5-community
+    container_name: knowledgeforge-neo4j
+    restart: always
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD}
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    volumes:
+      - neo4j_data:/data
+
 
 volumes:
   postgres_data:
   redis_data:
+  neo4j_data:

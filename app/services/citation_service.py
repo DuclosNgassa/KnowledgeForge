@@ -3,8 +3,9 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from app.schemas.agent_response import SourceReference, WebSource
-from app.schemas.retrieved_document import RetrievedDocument
-from app.schemas.search_result import WebSearchResult
+from app.schemas.knowledge_graph import CitedGraphRelationship
+from app.schemas.retrieved_document import CitedDocument
+from app.schemas.search_result import CitedWebResult
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,7 @@ class CitationSource:
     page_number: int | None = None
     title: str | None = None
     url: str | None = None
+    claim_id: str | None = None
 
 
 @dataclass
@@ -71,22 +73,57 @@ class CitationRegistry:
 
         return result
 
+    def knowledge_graph_sources(self) -> list[SourceReference]:
+        """Return the retrieved knowledge graph claims for the API response."""
+
+        result = []
+
+        for source in self.sources.values():
+            if source.source_type != "knowledge_graph":
+                continue
+
+            if (
+                    source.document_id is None
+                    or source.filename is None
+                    or source.claim_id is None
+            ):
+                continue
+
+            result.append(
+                SourceReference(
+                    citation_id=source.citation_id,
+                    source_type="knowledge_graph",
+                    document_id=source.document_id,
+                    filename=source.filename,
+                    content=source.content,
+                    claim_id=source.claim_id,
+                )
+            )
+
+        return result
+
 
 class CitationService:
     """Build and validate citation references for generated answers."""
 
-    CITATION_PATTERN = re.compile(r"\[((?:D|W)\d+(?:\s*,\s*(?:D|W)\d+)*)\]")
+    CITATION_PATTERN = re.compile(
+        r"\[((?:D|W|G)\d+(?:\s*,\s*(?:D|W|G)\d+)*)\]"
+    )
 
-    def build_registry(self,
-                       documents: list[RetrievedDocument],
-                       web_results: list[WebSearchResult]) -> CitationRegistry:
+    def build_registry(
+            self,
+            cited_documents: list[CitedDocument],
+            cited_web_results: list[CitedWebResult],
+            cited_graph_relationships: list[CitedGraphRelationship],
+    ) -> CitationRegistry:
 
         sources: dict[str, CitationSource] = {}
 
-        for index, document in enumerate(documents, start=1):
-            citation_id = f"D{index}"
-            sources[citation_id] = CitationSource(
-                citation_id=citation_id,
+        for item in cited_documents:
+            document = item.document
+
+            sources[item.citation_id] = CitationSource(
+                citation_id=item.citation_id,
                 source_type="document",
                 content=document.content,
                 document_id=UUID(document.document_id),
@@ -95,17 +132,30 @@ class CitationService:
                 page_number=document.page_number,
             )
 
-        for index, web_result in enumerate(web_results, start=1):
-            citation_id = f"W{index}"
-            sources[citation_id] = CitationSource(
-                citation_id=citation_id,
+        for item in cited_web_results:
+            result = item.result
+
+            sources[item.citation_id] = CitationSource(
+                citation_id=item.citation_id,
                 source_type="web",
-                title=web_result.title,
-                url=web_result.url,
-                content=web_result.content,
+                content=result.content,
+                title=result.title,
+                url=result.url,
             )
 
-        return CitationRegistry(sources)
+        for item in cited_graph_relationships:
+            relationship = item.relationship
+
+            sources[item.citation_id] = CitationSource(
+                citation_id=item.citation_id,
+                source_type="knowledge_graph",
+                content=relationship.evidence,
+                document_id=UUID(relationship.document.document_id),
+                filename=relationship.document.title,
+                claim_id=relationship.claim_id,
+            )
+
+        return CitationRegistry(sources=sources)
 
     def extract_citations(self, answer: str) -> list[str]:
         """Return unique citation labels in order of appearance."""
@@ -130,11 +180,12 @@ class CitationService:
     def build_contexts(
             self,
             registry: CitationRegistry,
-    ) -> tuple[str, str]:
+    ) -> tuple[str, str, str]:
         """Build document and web contexts with stable citation labels."""
 
         document_blocks: list[str] = []
         web_blocks: list[str] = []
+        graph_blocks: list[str] = []
 
         for source in registry.sources.values():
             if source.source_type == "document":
@@ -155,7 +206,17 @@ class CitationService:
                     f"Content:\n{source.content}"
                 )
 
+            elif source.source_type == "knowledge_graph":
+                graph_blocks.append(
+                    f"[{source.citation_id}]\n"
+                    f"Document: {source.filename}\n"
+                    f"Document ID: {source.document_id}\n"
+                    f"Claim ID: {source.claim_id}\n"
+                    f"Relationship evidence:\n{source.content}"
+                )
+
         document_context = "\n\n---\n\n".join(document_blocks)
         web_context = "\n\n---\n\n".join(web_blocks)
+        graph_context = "\n\n---\n\n".join(graph_blocks)
 
-        return document_context, web_context
+        return document_context, web_context, graph_context

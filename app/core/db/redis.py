@@ -8,7 +8,7 @@ token_block_list = aioredis.StrictRedis(
     host=settings.redis_host,
     port=settings.redis_port,
     db=settings.redis_db,
-    password=settings.redis_password,
+    password=settings.redis_password.get_secret_value(),
 )
 
 

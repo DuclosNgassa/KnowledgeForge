@@ -1,31 +1,36 @@
+import asyncio
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, UploadFile, File, Request, status, Query, HTTPException
 from fastapi.params import Depends
-from psycopg.pq import error_message
 from sqlalchemy.ext.asyncio import AsyncSession
+from datetime import datetime, timedelta, timezone
 
 from app.core.db.database import get_db
+from app.core.exceptions.exceptions import NotFoundException
 from app.dependencies import get_current_user_info, get_document_uploader, get_ingestion_service, get_document_service, \
-    get_document_summary_service, get_document_extraction_service, get_document_comparison_orchestration_service
+    get_document_summary_service, get_document_extraction_service, get_document_comparison_orchestration_service, \
+    get_document_knowledge_graph_orchestration_service
 from app.ingestion.ingestion_service import IngestionService
 from app.models.enums import DocumentStatus
 from app.observability.logging import logger
-from app.repositories.document_summary_repository import DocumentSummaryRepository
 from app.schemas.document import DocumentUrlRequest, UpdateDocumentKnowledgeBaseRequest, UpdateDocumentMetadataRequest
 from app.schemas.document_comparison import CreateDocumentComparisonRequest, CreateDocumentComparisonResponse, \
     PrerequisiteDispatch, DocumentComparisonDetailResponse
 from app.schemas.document_extraction import DocumentExtractionResponse
 from app.schemas.document_response import DocumentResponse, DocumentListResponse, DocumentSummaryResponse
+from app.schemas.knowledge_graph import CreateDocumentKnowledgeGraphResponse, DocumentKnowledgeGraphResponse
 from app.services.document_comparison_orchestration_service import DocumentComparisonOrchestrationService
 from app.services.document_extraction_service import DocumentExtractionService
+from app.services.document_knowledge_graph_orchestration_service import DocumentKnowledgeGraphOrchestrationService
 from app.services.document_service import DocumentService
 from app.services.document_summary_service import DocumentSummaryService
 from app.services.document_uploader import DocumentUploader, upload_and_save_document
 from app.workers.document_summary_task import generate_document_summary
 from app.workers.document_extraction_task import extract_document
 from app.workers.document_comparison_task import coordinate_document_comparisons
+from app.workers.knowledge_graph_task import coordinate_document_knowledge_graph
 
 router = APIRouter(
     prefix="/documents",
@@ -398,7 +403,6 @@ async def create_document_comparison(
 )
 async def get_document_comparison(
         comparison_id: UUID,
-        db: AsyncSession = Depends(get_db),
         current_user: dict = Depends(get_current_user_info),
         service: DocumentComparisonOrchestrationService = Depends(
             get_document_comparison_orchestration_service
@@ -508,4 +512,246 @@ async def delete_document(
     await document_service.delete_document(
         document_id=document_id,
         user_id=current_user_info["user_id"],
+    )
+
+
+##### Graph
+@router.post(
+    "/{document_id}/knowledge-graph",
+    response_model=CreateDocumentKnowledgeGraphResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def create_document_knowledge_graph(
+        document_id: UUID,
+        db: AsyncSession = Depends(get_db),
+        current_user: dict = Depends(get_current_user_info),
+        service: DocumentKnowledgeGraphOrchestrationService = Depends(
+            get_document_knowledge_graph_orchestration_service
+        ),
+):
+    try:
+        graph, dispatch = await service.prepare_generation(
+            document_id=document_id,
+            user_id=current_user["user_id"],
+        )
+    except (ValueError, NotFoundException) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    await db.commit()
+
+    try:
+        if dispatch.summary_generation_id is not None:
+            await generate_document_summary.kiq(
+                str(document_id),
+                str(dispatch.summary_generation_id),
+            )
+
+        if dispatch.extraction_generation_id is not None:
+            await extract_document.kiq(
+                str(document_id),
+                str(dispatch.extraction_generation_id),
+            )
+
+        await coordinate_document_knowledge_graph.kiq(
+            document_id_str=str(document_id),
+        )
+
+    except Exception as exc:
+        logger.error(
+            "Knowledge graph generation dispatch failed",
+            extra={
+                "event": "knowledgeforge.knowledge_graph.dispatch_failed",
+                "document_id": str(document_id),
+                "generation_id": str(graph.generation_id),
+                "coordinator": "knowledge_graph_creation",
+                "exception_type": type(exc).__name__,
+                "error": str(exc),
+            },
+            exc_info=True,
+        )
+
+        await service.set_dispatch_failed(
+            document_id=document_id,
+            generation_id=graph.generation_id,
+            error_message=str(exc),
+        )
+        await db.commit()
+
+        raise HTTPException(
+            status_code=503,
+            detail="Failed to dispatch knowledge graph generation.",
+        ) from exc
+
+    return CreateDocumentKnowledgeGraphResponse(
+        id=graph.id,
+        document_id=graph.document_id,
+        generation_id=graph.generation_id,
+        status=graph.status,
+        created_at=graph.created_at,
+        error_message=graph.error_message,
+        started_at=graph.started_at,
+        completed_at=graph.completed_at,
+    )
+
+
+KNOWLEDGE_GRAPH_STALE_AFTER = timedelta(minutes=15)
+
+
+@router.post(
+    "/{document_id}/knowledge-graph/retry",
+    response_model=CreateDocumentKnowledgeGraphResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def retry_document_knowledge_graph(
+        document_id: UUID,
+        db: AsyncSession = Depends(get_db),
+        current_user: dict = Depends(get_current_user_info),
+        service: DocumentKnowledgeGraphOrchestrationService = Depends(
+            get_document_knowledge_graph_orchestration_service
+        ),
+):
+    stale_before = datetime.now(timezone.utc) - KNOWLEDGE_GRAPH_STALE_AFTER
+
+    try:
+        graph, dispatch = await service.retry_generation(
+            document_id=document_id,
+            user_id=current_user["user_id"],
+            stale_before=stale_before,
+        )
+    except (ValueError, NotFoundException) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    await db.commit()
+
+    dispatch_calls = []
+
+    if dispatch.summary_generation_id is not None:
+        dispatch_calls.append(
+            (
+                "document_summary",
+                generate_document_summary.kiq(
+                    str(document_id),
+                    str(dispatch.summary_generation_id),
+                ),
+            )
+        )
+
+    if dispatch.extraction_generation_id is not None:
+        dispatch_calls.append(
+            (
+                "document_extraction",
+                extract_document.kiq(
+                    str(document_id),
+                    str(dispatch.extraction_generation_id),
+                ),
+            )
+        )
+
+    results = await asyncio.gather(
+        *(call for _, call in dispatch_calls),
+        return_exceptions=True,
+    )
+
+    dispatch_errors = []
+
+    for (coordinator_name, _), result in zip(dispatch_calls, results):
+        if isinstance(result, Exception):
+            dispatch_errors.append(result)
+
+            logger.error(
+                "Knowledge graph prerequisite dispatch failed",
+                extra={
+                    "event": "knowledgeforge.knowledge_graph.retry_dispatch_failed",
+                    "document_id": str(document_id),
+                    "generation_id": str(graph.generation_id),
+                    "coordinator": coordinator_name,
+                    "exception_type": type(result).__name__,
+                    "error": str(result),
+                },
+                exc_info=(
+                    type(result),
+                    result,
+                    result.__traceback__,
+                ),
+            )
+
+    if not dispatch_errors:
+        try:
+            await coordinate_document_knowledge_graph.kiq(
+                document_id_str=str(document_id),
+            )
+        except Exception as exc:
+            dispatch_errors.append(exc)
+
+            logger.error(
+                "Knowledge graph coordinator dispatch failed",
+                extra={
+                    "event": "knowledgeforge.knowledge_graph.retry_dispatch_failed",
+                    "document_id": str(document_id),
+                    "generation_id": str(graph.generation_id),
+                    "coordinator": "knowledge_graph",
+                    "exception_type": type(exc).__name__,
+                    "error": str(exc),
+                },
+                exc_info=True,
+            )
+
+    if dispatch_errors:
+        await service.set_dispatch_failed(
+            document_id=document_id,
+            generation_id=graph.generation_id,
+            error_message="; ".join(str(error) for error in dispatch_errors),
+        )
+        await db.commit()
+
+        raise HTTPException(
+            status_code=503,
+            detail="Failed to dispatch knowledge graph retry.",
+        )
+
+    return CreateDocumentKnowledgeGraphResponse(
+        id=graph.id,
+        document_id=graph.document_id,
+        generation_id=graph.generation_id,
+        status=graph.status,
+        created_at=graph.created_at,
+        error_message=graph.error_message,
+        started_at=graph.started_at,
+        completed_at=graph.completed_at,
+    )
+
+
+@router.get(
+    "/{document_id}/knowledge-graph",
+    response_model=DocumentKnowledgeGraphResponse,
+)
+async def get_document_knowledge_graph(
+        document_id: UUID,
+        current_user: dict = Depends(get_current_user_info),
+        service: DocumentKnowledgeGraphOrchestrationService = Depends(
+            get_document_knowledge_graph_orchestration_service
+        ),
+):
+    graph = (
+        await service.find_by_document_id(
+            document_id=document_id,
+            user_id=current_user["user_id"]
+        )
+    )
+
+    if graph is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Knowledge graph has not been generated for this document.",
+        )
+
+    return DocumentKnowledgeGraphResponse(
+        id=graph.id,
+        document_id=graph.document_id,
+        generation_id=graph.generation_id,
+        status=graph.status,
+        created_at=graph.created_at,
+        error_message=graph.error_message,
+        started_at=graph.started_at,
+        completed_at=graph.completed_at,
     )

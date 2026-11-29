@@ -5,3 +5,5 @@ from app.workers.recovery import recover_embedding_jobs
 from app.workers.document_extraction_task import extract_document
 from app.workers.document_comparison_task import generate_document_comparison
 from app.workers.document_comparison_task import coordinate_document_comparisons
+from app.workers.knowledge_graph_task import build_document_knowledge_graph
+from app.workers.knowledge_graph_task import coordinate_document_knowledge_graph

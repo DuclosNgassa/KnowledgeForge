@@ -15,14 +15,14 @@ def create_chat_model(*, streaming: bool = False):
         )
 
     if provider == "huggingface":
-        if not settings.huggingface_api_key:
+        if not settings.huggingface_api_key.get_secret_value():
             raise ValueError("HUGGINGFACE_API_KEY must be configured "
                              "when chat_model_provider='huggingface'.")
 
         return ChatOpenAI(
             model=settings.huggingface_chat_model,
             base_url=settings.huggingface_base_url,
-            api_key=settings.huggingface_api_key,
+            api_key=settings.huggingface_api_key.get_secret_value(),
             streaming=streaming
         )
 

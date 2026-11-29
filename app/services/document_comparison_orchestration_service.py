@@ -12,8 +12,6 @@ from app.schemas.document_comparison import PrerequisiteDispatch, CreateDocument
 from app.services.document_extraction_service import DocumentExtractionService
 from app.services.document_summary_service import DocumentSummaryService
 
-from uuid import UUID
-
 
 class DocumentComparisonOrchestrationService:
 
