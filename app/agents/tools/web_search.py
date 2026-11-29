@@ -2,9 +2,9 @@ from langchain_core.tools import tool
 from langchain_tavily import TavilySearch
 
 from app.core.settings import settings
-from app.schemas.search_result import WebSearchResult
+from app.schemas.search_result import WebSearchResult, CitedWebResult
 from app.observability.langfuse import langfuse
-from app.services.web_search_collector import WebSearchCollector
+from app.agents.collectors.web_search_collector import WebSearchCollector
 
 
 def create_web_search_tool(
@@ -13,11 +13,11 @@ def create_web_search_tool(
     tavily = TavilySearch(
         max_result=5,
         topic="general",
-        tavily_api_key=settings.tavily_api_key,
+        tavily_api_key=settings.tavily_api_key.get_secret_value(),
     )
 
     @tool
-    async def web_search(query: str) -> list[WebSearchResult]:
+    async def web_search(query: str) -> list[CitedWebResult]:
         """Search the web for current or external information.
 
         Use this tool when the user´s question requires information
@@ -60,6 +60,16 @@ def create_web_search_tool(
                     "result_count": len(web_search_results),
                 }
             )
-            return web_search_results
+            return [
+                CitedWebResult(
+                    citation_id=(
+                        collector.get_citation_id(result.url)
+                        if collector is not None
+                        else ""
+                    ),
+                    result=result,
+                )
+                for result in web_search_results
+            ]
 
     return web_search

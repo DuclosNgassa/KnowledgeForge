@@ -4,7 +4,8 @@ from fastapi import FastAPI
 
 from app.core.db.database import close_database
 from app.core.exceptions.exceptions import AppException
-from app.observability.logging import setup_logging
+from app.core.settings import settings
+from app.observability.logging import setup_logging, logger
 from app.observability.middleware import observability_middleware
 from app.api.routes import users, embedding, knowledge_bases, document, chat, auth
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -16,12 +17,26 @@ from app.core.exceptions.exception_handlers import (
     unexpected_exception_handler, value_error_handler, response_validation_exception_handler,
 )
 from fastapi.exceptions import RequestValidationError, ResponseValidationError
-
+from neo4j import AsyncGraphDatabase
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    yield
-    await close_database()
+    driver = AsyncGraphDatabase.driver(
+        settings.neo4j_uri,
+        auth=(
+            settings.neo4j_user,
+            settings.neo4j_password.get_secret_value(),
+        ),
+    )
+    try:
+        # verify that Neo4J is reachable
+        await driver.verify_connectivity()
+
+        app.state.neo4j_driver = driver
+        yield
+    finally:
+        await driver.close()
+        await close_database()
 
 
 setup_logging()

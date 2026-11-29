@@ -1,5 +1,10 @@
 import openai
 from taskiq import Context
+from neo4j.exceptions import (
+    ServiceUnavailable,
+    SessionExpired,
+    TransientError,
+)
 
 from app.core.exceptions.exceptions import TransientEmbeddingError, TransientSummaryError, TransientExtractionError
 
@@ -15,6 +20,9 @@ RETRYABLE_EXCEPTIONS = (
     TransientEmbeddingError,
     TransientSummaryError,
     TransientExtractionError,
+    TransientError,
+    ServiceUnavailable,
+    SessionExpired,
 )
 
 

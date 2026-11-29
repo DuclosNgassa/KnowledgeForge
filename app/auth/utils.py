@@ -30,7 +30,7 @@ def create_access_token(user_data: dict, expiry: timedelta | None = None, refres
 
     token = jwt.encode(
         payload,
-        key=settings.jwt_secret_key,
+        key=settings.jwt_secret_key.get_secret_value(),
         algorithm=settings.jwt_algorithm,
     )
 
@@ -40,7 +40,7 @@ def decode_token(token: str) -> dict | None:
     try:
         token_data = jwt.decode(
             jwt=token,
-            key=settings.jwt_secret_key,
+            key=settings.jwt_secret_key.get_secret_value(),
             algorithms=[settings.jwt_algorithm],
         )
         return token_data

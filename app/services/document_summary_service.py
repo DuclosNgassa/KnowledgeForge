@@ -23,8 +23,6 @@ class DocumentSummaryService:
             user_id: UUID,
             regenerate: bool = False,
     ) -> tuple[DocumentSummary, bool]:
-        should_schedule = True
-
         document = await self.document_repository.find_document_by_id(
             document_id=document_id,
             user_id=user_id,
@@ -42,24 +40,42 @@ class DocumentSummaryService:
             document_id=document_id,
         )
 
-        generation_id = uuid4()
+        requested_generation_id = uuid4()
 
         if summary is None:
             summary = await self.document_summary_repository.create(
                 document_id=document_id,
-                generation_id=generation_id,
+                generation_id=requested_generation_id,
+            )
+
+            should_schedule = (
+                    summary.generation_id == requested_generation_id
             )
             return summary, should_schedule
 
-        if regenerate or summary.status == SummaryStatus.FAILED:
+        should_regenerate = (
+                summary.status == SummaryStatus.FAILED
+                or (
+                        regenerate
+                        and summary.status not in {
+                            SummaryStatus.PENDING,
+                            SummaryStatus.PROCESSING,
+                        }
+                )
+        )
+
+        if should_regenerate:
             summary = await self.document_summary_repository.set_pending(
                 document_summary=summary,
-                generation_id=generation_id,
+                generation_id=requested_generation_id,
+            )
+
+            should_schedule = (
+                    summary.generation_id == requested_generation_id
             )
             return summary, should_schedule
 
-        should_schedule = False
-        return summary, should_schedule
+        return summary, False
 
     async def get_summary(self, document_id: UUID, user_id: UUID) -> DocumentSummary:
 

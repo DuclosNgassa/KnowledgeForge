@@ -7,3 +7,8 @@ class RetrievedDocument(BaseModel):
     content: str
     filename: str
     page_number: int | None
+
+
+class CitedDocument(BaseModel):
+    citation_id: str
+    document: RetrievedDocument

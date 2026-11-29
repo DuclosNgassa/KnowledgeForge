@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from uuid import UUID
 
+from pydantic import BaseModel
+
 
 @dataclass
 class BaseSearchResult:
@@ -22,3 +24,8 @@ class SearchResult(BaseSearchResult):
 class WebSearchResult(BaseSearchResult):
     title: str
     url: str
+
+
+class CitedWebResult(BaseModel):
+    citation_id: str
+    result: WebSearchResult

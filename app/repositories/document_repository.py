@@ -235,3 +235,44 @@ class DocumentRepository:
 
         result = await self.db.execute(statement)
         return result.scalar_one_or_none() is not None
+
+    async def find_documents_by_ids(
+            self,
+            document_ids: list[UUID],
+            user_id: UUID,
+    ) -> list[Document]:
+        if not document_ids:
+            return []
+
+        statement = (
+            select(Document)
+            .where(
+                Document.id.in_(document_ids),
+                Document.user_id == user_id,
+            )
+        )
+
+        result = await self.db.execute(statement)
+
+        return list(result.scalars().all())
+
+    async def find_document_ids_by_knowledge_bases(
+            self,
+            knowledge_base_ids: list[UUID] | None,
+            user_id: UUID,
+    ) -> list[UUID]:
+        statement = select(Document.id).where(
+            Document.user_id == user_id,
+        )
+
+        if knowledge_base_ids is not None:
+            if not knowledge_base_ids:
+                return []
+
+            statement = statement.where(
+                Document.knowledge_base_id.in_(knowledge_base_ids)
+            )
+
+        result = await self.db.execute(statement)
+
+        return list(result.scalars().all())

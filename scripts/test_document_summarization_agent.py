@@ -7,7 +7,7 @@ from sqlalchemy import select
 from app.core.db.database import AsyncSessionLocal, close_database
 from app.models import DocumentChunk
 from app.models.document import Document
-from app.agents.agent_factory import (
+from app.factories.agent_factory import (
     create_document_summarization_agent,
 )
 from app.observability.logging import logger, setup_logging

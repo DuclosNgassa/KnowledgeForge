@@ -1,8 +1,9 @@
 from datetime import timezone, datetime
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import select, update, func
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.models import DocumentSummary
 from app.models.enums import SummaryStatus
@@ -22,21 +23,37 @@ class DocumentSummaryRepository:
 
         return result.scalar_one_or_none()
 
+
     async def create(
             self,
             document_id: UUID,
             generation_id: UUID,
     ) -> DocumentSummary:
-        document_summary = DocumentSummary(
-            document_id=document_id,
-            generation_id=generation_id,
-            status=SummaryStatus.PENDING,
+        stmt = (
+            pg_insert(DocumentSummary)
+            .values(
+                document_id=document_id,
+                generation_id=generation_id,
+                status=SummaryStatus.PENDING,
+            )
+            .on_conflict_do_nothing(
+                index_elements=["document_id"],
+            )
+            .returning(DocumentSummary)
         )
-        self.db.add(document_summary)
-        await self.db.flush()
-        await self.db.refresh(document_summary)
 
-        return document_summary
+        result = await self.db.execute(stmt)
+        summary = result.scalar_one_or_none()
+
+        if summary is None:
+            summary = await self.find_by_document_id(document_id)
+
+        if summary is None:
+            raise RuntimeError(
+                f"Failed to retrieve summary for document {document_id} after insert conflict."
+            )
+
+        return summary
 
     async def set_processing(self, document_summary: DocumentSummary) -> DocumentSummary:
         document_summary.status = SummaryStatus.PROCESSING
@@ -51,14 +68,40 @@ class DocumentSummaryRepository:
             document_summary: DocumentSummary,
             generation_id: UUID,
     ) -> DocumentSummary:
-        document_summary.generation_id = generation_id
-        document_summary.status = SummaryStatus.PENDING
-        document_summary.error_message = None
+        stmt = (
+            update(DocumentSummary)
+            .where(
+                DocumentSummary.document_id == document_summary.document_id,
+                DocumentSummary.status.in_([
+                    SummaryStatus.FAILED,
+                    SummaryStatus.COMPLETED,
+                ]),
+            )
+            .values(
+                generation_id=generation_id,
+                status=SummaryStatus.PENDING,
+                error_message=None,
+                started_at=None,
+                completed_at=None,
+                updated_at=func.now(),
+            )
+            .returning(DocumentSummary)
+        )
 
-        await self.db.flush()
-        await self.db.refresh(document_summary)
+        result = await self.db.execute(stmt)
+        summary = result.scalar_one_or_none()
 
-        return document_summary
+        if summary is None:
+            summary = await self.find_by_document_id(
+                document_summary.document_id
+            )
+
+        if summary is None:
+            raise RuntimeError(
+                f"Summary for document {document_summary.document_id} was not found."
+            )
+
+        return summary
 
     async def set_completed(
             self,

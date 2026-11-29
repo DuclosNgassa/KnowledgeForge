@@ -7,6 +7,7 @@ from app.models.chat_session import ChatSession
 from app.models.chat_message import ChatMessage
 from app.models.document_extraction import DocumentExtraction
 from app.models.document_comparison import DocumentComparison, DocumentComparisonItem
+from app.models.document_knowledge_graph import DocumentKnowledgeGraph
 
 __all__ = [
     "User",
@@ -19,4 +20,5 @@ __all__ = [
     "DocumentExtraction",
     "DocumentComparison",
     "DocumentComparisonItem",
+    "DocumentKnowledgeGraph",
 ]

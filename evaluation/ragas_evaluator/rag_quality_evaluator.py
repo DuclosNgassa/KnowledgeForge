@@ -52,7 +52,7 @@ class RagQualityEvaluator:
 
         self.abstention_judge = ChatOpenAI(
             model=settings.openai_chat_model,
-            api_key=settings.openai_api_key,
+            api_key=settings.openai_api_key.get_secret_value(),
             temperature=0,
         ).with_structured_output(AbstentionEvaluation)
 

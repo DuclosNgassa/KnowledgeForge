@@ -17,6 +17,10 @@ class TransientSummaryError(Exception):
 class TransientExtractionError(Exception):
     """Structured extraction failed temporarily and can be retried."""
 
+
+class StaleKnowledgeGraphGenerationError(Exception):
+    pass
+
 class AppException(Exception):
     """App exception."""
     status_code = 500

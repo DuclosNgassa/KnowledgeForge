@@ -3,7 +3,7 @@ from uuid import UUID
 
 from taskiq import Context, TaskiqDepends
 
-from app.agents.agent_factory import (
+from app.factories.agent_factory import (
     create_document_comparison_agent,
 )
 from app.core.db.database import AsyncSessionLocal

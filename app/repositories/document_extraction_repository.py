@@ -1,7 +1,8 @@
 from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import select, update, func
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.models import DocumentExtraction
 from app.models.enums import ExtractionStatus
@@ -30,15 +31,29 @@ class DocumentExtractionRepository:
             document_id: UUID,
             generation_id: UUID,
     ) -> DocumentExtraction:
-        extraction = DocumentExtraction(
-            document_id=document_id,
-            generation_id=generation_id,
-            status=ExtractionStatus.PENDING,
+        stmt = (
+            pg_insert(DocumentExtraction)
+            .values(
+                document_id=document_id,
+                generation_id=generation_id,
+                status=ExtractionStatus.PENDING,
+            )
+            .on_conflict_do_nothing(
+                index_elements=["document_id"],
+            )
+            .returning(DocumentExtraction)
         )
 
-        self.db.add(extraction)
-        await self.db.flush()
-        await self.db.refresh(extraction)
+        result = await self.db.execute(stmt)
+        extraction = result.scalar_one_or_none()
+
+        if extraction is None:
+            extraction = await self.find_by_document_id(document_id)
+
+        if extraction is None:
+            raise RuntimeError(
+                f"Failed to retrieve structured extraction for document {document_id} after insert conflict."
+            )
 
         return extraction
 
@@ -47,13 +62,42 @@ class DocumentExtractionRepository:
             document_extraction: DocumentExtraction,
             generation_id: UUID,
     ) -> DocumentExtraction:
-        document_extraction.generation_id = generation_id
-        document_extraction.status = ExtractionStatus.PENDING
-        document_extraction.error_message = None
+        stmt = (
+            update(DocumentExtraction)
+            .where(
+                DocumentExtraction.document_id
+                == document_extraction.document_id,
+                DocumentExtraction.status.in_([
+                    ExtractionStatus.FAILED,
+                    ExtractionStatus.COMPLETED,
+                ]),
+            )
+            .values(
+                generation_id=generation_id,
+                status=ExtractionStatus.PENDING,
+                error_message=None,
+                started_at=None,
+                completed_at=None,
+                updated_at=func.now(),
+            )
+            .returning(DocumentExtraction)
+        )
 
-        await self.db.flush()
+        result = await self.db.execute(stmt)
+        extraction = result.scalar_one_or_none()
 
-        return document_extraction
+        if extraction is None:
+            extraction = await self.find_by_document_id(
+                document_extraction.document_id
+            )
+
+        if extraction is None:
+            raise RuntimeError(
+                f"Extraction for document "
+                f"{document_extraction.document_id} was not found."
+            )
+
+        return extraction
 
     async def claim_for_processing(
             self,

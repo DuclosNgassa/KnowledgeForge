@@ -6,8 +6,6 @@ from app.schemas.citation_validation import CitationGroundingResult, CitationGro
 from app.observability.logging import logger
 
 
-# logger = logging.getLogger(__name__)
-
 
 class CitationGroundingService:
     def __init__(
