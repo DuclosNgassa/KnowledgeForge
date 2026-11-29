@@ -5,7 +5,7 @@ import jwt
 from pwdlib import PasswordHash
 
 from app.core.settings import settings
-from app.observability import logging
+from app.observability.logging import logger
 
 password_hash = PasswordHash.recommended()
 
@@ -45,5 +45,5 @@ def decode_token(token: str) -> dict | None:
         )
         return token_data
     except jwt.PyJWTError as e:
-        logging.error(e)
+        logger.error(e)
         return None
